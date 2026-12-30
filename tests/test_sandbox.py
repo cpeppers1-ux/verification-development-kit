@@ -231,3 +231,67 @@ for call in (fork_call,child_call,thread_call):
             result=SandboxRunner(lab=True,single_process=True).run(SUBMIT,{})
         self.assertEqual(result.status,"rejected")
         self.assertIsNone(result.payload_json)
+
+    def test_strict_admission_across_real_runner_instances(self):
+        import concurrent.futures
+        import threading
+        import subprocess
+        from vdk.sandbox import SandboxBusyError
+        entered=threading.Event()
+        real_popen=subprocess.Popen
+        launches=[]
+        def launch(*args,**kwargs):
+            proc=real_popen(*args,**kwargs)
+            launches.append(proc)
+            entered.set()
+            return proc
+        first=SandboxRunner(lab=True,single_process=True)
+        second=SandboxRunner(lab=True,single_process=True)
+        with patch("vdk.sandbox.subprocess.Popen",side_effect=launch):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future=pool.submit(first.run,b'import time;time.sleep(.6)\n'+SUBMIT,{})
+                self.assertTrue(entered.wait(1.5))
+                with self.assertRaises(SandboxBusyError):
+                    second.run(SUBMIT,{})
+                self.assertEqual(len(launches),1)
+                self.assertEqual(future.result(timeout=4).status,"staged")
+            self.assertEqual(second.run(SUBMIT,{}).status,"staged")
+        self.assertEqual(len(launches),2)
+
+    def test_strict_slot_released_on_dirty_exit_and_filter_error(self):
+        r=SandboxRunner(lab=True,single_process=True)
+        self.assertEqual(r.run(b'raise SystemExit(1)\n',{}).status,"rejected")
+        with patch("vdk.sandbox._process_filter",side_effect=OSError("unavailable")):
+            with self.assertRaises(OSError):
+                r.run(SUBMIT,{})
+        self.assertEqual(r.run(SUBMIT,{}).status,"staged")
+
+    def test_strict_slot_quarantine_on_simulated_cleanup_failure(self):
+        import threading
+        from vdk.sandbox import SandboxBusyError,SandboxCleanupError
+        a=SandboxRunner(lab=True,single_process=True)
+        b=SandboxRunner(lab=True,single_process=True)
+        with patch("vdk.sandbox._STRICT_SLOT",threading.Lock()):
+            with patch.object(a,"_run",side_effect=SandboxCleanupError("simulated")):
+                with self.assertRaises(SandboxCleanupError):
+                    a.run(SUBMIT,{})
+            with patch.object(b,"_run") as launch:
+                with self.assertRaises(SandboxBusyError):
+                    b.run(SUBMIT,{})
+                launch.assert_not_called()
+
+    def test_strict_filter_inherited_across_exec(self):
+        replacement=b"""
+import os
+try:
+    child=os.fork()
+except OSError as e:
+    if e.errno != 1: raise
+else:
+    if child==0: os._exit(0)
+    os.waitpid(child,0)
+    raise RuntimeError('filter lost across exec')
+"""+SUBMIT
+        source=("import os\nos.execv('/usr/bin/python3',['/usr/bin/python3','-I','-c',"+repr(replacement.decode())+"])\n").encode()
+        result=SandboxRunner(lab=True,single_process=True).run(source,{})
+        self.assertEqual(result.status,"staged",result.reason)

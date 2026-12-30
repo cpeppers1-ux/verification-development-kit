@@ -29,6 +29,16 @@ _INPUT = 32768
 _SOURCE = 65536
 _TMP = 8 * 1024 * 1024
 _TOOLS = ("timeout", "prlimit", "unshare", "bwrap", "python3")
+_STRICT_SLOT = threading.Lock()
+
+
+class SandboxBusyError(RuntimeError):
+    """The interpreter's strict execution slot is busy or quarantined."""
+
+
+class SandboxCleanupError(RuntimeError):
+    """Supervisor cleanup could not be confirmed; strict slot quarantined."""
+
 
 
 def _process_filter(file):
@@ -115,6 +125,25 @@ class SandboxRunner:
         self.single_process = single_process
 
     def run(self, worker_source: bytes, inputs: dict) -> SandboxResult:
+        if not self.single_process:
+            return self._run(worker_source, inputs)
+        if not _STRICT_SLOT.acquire(blocking=False):
+            raise SandboxBusyError("Strict execution slot busy or quarantined")
+        release = True
+        try:
+            return self._run(worker_source, inputs)
+        except SandboxCleanupError:
+            release = False
+            raise
+        except (KeyboardInterrupt, SystemExit):
+            # The trusted supervisor may have been interrupted during cleanup.
+            release = False
+            raise
+        finally:
+            if release:
+                _STRICT_SLOT.release()
+
+    def _run(self, worker_source: bytes, inputs: dict) -> SandboxResult:
         if not isinstance(worker_source, bytes) or not 0 < len(worker_source) <= _SOURCE:
             raise ValueError("Expected bounded Python source bytes")
         if not isinstance(inputs, dict) or len(inputs) > 32:
@@ -228,7 +257,12 @@ class SandboxRunner:
                             os.killpg(proc.pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
-                        proc.wait(timeout=1)
+                        except OSError as exc:
+                            raise SandboxCleanupError("Cannot terminate supervisor") from exc
+                        try:
+                            proc.wait(timeout=1)
+                        except (OSError, subprocess.TimeoutExpired) as exc:
+                            raise SandboxCleanupError("Supervisor termination unconfirmed") from exc
                     proc.stdin.close()
                     proc.stdout.close()
         ok = reason == "clean exit"

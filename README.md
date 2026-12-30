@@ -192,3 +192,12 @@ Missing filter support refuses execution, without falling back. The normal
 multiprocess lab profile is unchanged. The profile is recorded in the local
 session result and handle. This is a targeted process-creation denylist,
 not an exhaustive syscall policy or a production isolation boundary.
+
+The single-process profile permits one active strict worker per trusted Python
+interpreter, across runner instances. A competing call raises
+`SandboxBusyError` before launch; there is no hidden queue. The slot returns
+after confirmed completion or ordinary failure. A supervisor cleanup failure
+or interruption quarantines the slot: stop admission and inspect the host
+before restarting the trusted interpreter. This is an application admission
+limit, not a cross-process or host-wide resource quota. Multiprocess lab
+behavior is unchanged.
