@@ -1,4 +1,6 @@
-# Verification Development Kit (VDK) for Google Antigravity SDK
+# Verification Development Kit (VDK)
+
+**Foundation candidate: local qualification only; no live mutation or release approval.** See [foundation review](FOUNDATION-REVIEW.md) for the trusted-host architecture, test evidence, and blockers. The core is provider-independent; Antigravity is an optional, currently read-only and unqualified native integration.
 
 A **transferable, domain-agnostic Python kit** that wraps any **Google Antigravity SDK** agent workflow in deterministic controls for:
 
@@ -7,7 +9,7 @@ A **transferable, domain-agnostic Python kit** that wraps any **Google Antigravi
 3. **Permissions** — commit-time JIT authorization, delegation revocation, approval caps, Segregation of Duties, and master-data isolation (`src/vdk/permissions.py`)
 4. **Consequences** — write-ahead intent ledger, optimistic version drift checks, duplicate-commit blocking, and ambiguous-commit (`HTTP 504` / timeout) quarantine (`src/vdk/ledger.py`)
 
-Core verification and shadow replay require **only Pydantic v2**—so CI, air-gapped environments, and unit tests run with zero API keys. Plugging into live Google Antigravity agents is a one-function call via `vdk.agy_adapter.build_verified_config(...)`.
+Core verification and shadow replay require **only Pydantic v2**—so CI, air-gapped environments, and unit tests run with zero API keys. The optional Antigravity configuration is experimental; native SDK behavior has not been qualified. Live mutations must remain disabled until native integration and trusted sink behavior are proven.
 
 ## Structure
 
@@ -100,4 +102,22 @@ asyncio.run(main())
 2. **Scaffold a pack:** Run `vdk init-pack ./my_workflow_vdk`.
 3. **Define your domain rules:** Edit `pack.py` (`build_validators()`, `build_permission_policy()`, `DECISION_RULE`).
 4. **Add historical + adversarial cases:** Populate `cases.jsonl` with real closed records plus injected drift, revoked permission, duplicate retry, and `HTTP 504` timeout cases.
-5. **Gate CI & rollouts:** Run `vdk replay --pack ./my_workflow_vdk/pack.py --cases ./my_workflow_vdk/cases.jsonl --out report.json` and require `GO` (zero adversarial bypasses) before enabling live writes.
+5. **Gate CI & rollouts:** Run `vdk replay --pack ./my_workflow_vdk/pack.py --cases ./my_workflow_vdk/cases.jsonl --out report.json` and require `GO` (zero adversarial bypasses and all expected cases matched). GO alone does not authorize live writes.
+
+## Trusted-host API (local candidate)
+
+The existing gate remains the common verifier. A trusted host can use
+`Contract`, `Proposal`, `TrustedWorkflow`, and `SQLiteIntentLedger` to bind
+a proposal to scope, trusted state and a signed receipt. See
+`tests/test_foundation.py` for a credential-free runnable example across
+three synthetic domains.
+
+```bash
+PYTHONPATH=src python -m unittest discover -s tests -v
+PYTHONPATH=src python -m vdk.cli replay --pack examples/ap_invoices/pack.py --cases examples/ap_invoices/cases.jsonl
+```
+
+Keep the gate, signing key, ledger, authoritative policies, human acceptance
+and commit callback in a trusted host separate from the untrusted agent.
+Do not treat a Python module as a security sandbox. The legacy low-level API
+is useful for replay but is not a safe untrusted-agent interface.

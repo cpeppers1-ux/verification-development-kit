@@ -102,7 +102,8 @@ class VerificationGate:
             self._audit("commit", q_decision, request, idempotency_key=key)
             return None, q_decision
         except Exception as exc:
-            self.ledger.mark_aborted(key, f"{type(exc).__name__}: {exc}")
+            # Unknown callback failures may occur after an external side effect.
+            self.ledger.mark_quarantined(key, type(exc).__name__)
             raise
 
         self.ledger.mark_committed(key, external_ref=str(result) if result is not None else None)

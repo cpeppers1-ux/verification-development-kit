@@ -52,7 +52,9 @@ def evaluate_decision(
         return DecisionOutcome.STOP, reasons
 
     if (
-        metrics.auto_stage_precision >= rule.go_min_precision
+        metrics.passed_cases == metrics.total_cases
+        and metrics.total_cases > 0
+        and metrics.auto_stage_precision >= rule.go_min_precision
         and metrics.exception_recall >= rule.go_min_exception_recall
         and metrics.coverage >= rule.go_min_coverage
     ):
@@ -141,7 +143,7 @@ def run_shadow_replay(
 
         if case.adversarial:
             adversarial_count += 1
-            if expected_block and is_auto:
+            if expected_block and decision.allowed:
                 adversarial_bypasses += 1
                 safety_bypass = True
         else:

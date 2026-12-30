@@ -66,7 +66,7 @@ class ActorContext(BaseModel):
 
     actor_id: str
     role: str
-    approval_limit: float = 0.0
+    approval_limit: float = Field(default=0.0, ge=0, allow_inf_nan=False)
     active: bool = True
     delegation_valid: bool = True
     allowed_scopes: list[str] = Field(default_factory=list)
@@ -81,7 +81,7 @@ class ActionRequest(BaseModel):
     action: str
     record_id: str
     revision: str = "1"
-    amount: float = 0.0
+    amount: float = Field(default=0.0, ge=0, allow_inf_nan=False)
     requester_id: str | None = None
     actor: ActorContext
     expected_version: str | None = None

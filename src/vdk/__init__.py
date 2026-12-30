@@ -65,3 +65,7 @@ __all__ = [
     "run_shadow_replay",
     "validate_schema",
 ]
+
+from .durable import SQLiteIntentLedger
+from .authority import Contract, Proposal, Receipt, TrustedState, TrustedWorkflow
+__all__ += ["SQLiteIntentLedger", "Contract", "Proposal", "Receipt", "TrustedState", "TrustedWorkflow"]

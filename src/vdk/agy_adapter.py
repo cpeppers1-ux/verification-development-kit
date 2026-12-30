@@ -111,10 +111,14 @@ def build_verified_hooks(
 
     @hooks.pre_tool_call_decide
     async def vdk_pre_tool(data: Any) -> Any:
+        # Until native lifecycle and trusted mapping are qualified, this hook
+        # is read-only. Mutations must use a host-owned TrustedWorkflow.
+        if getattr(data, "name", "") not in {"view_file", "code_search"}:
+            return types.HookResult(allow=False)
         req = mapper(data)
         if req is None:
-            return types.HookResult(allow=True)
-        decision = gate.evaluate(req, record_intent=True)
+            return types.HookResult(allow=False)
+        decision = gate.evaluate(req, record_intent=False)
         if decision.allowed:
             return types.HookResult(allow=True)
         return types.HookResult(allow=False)

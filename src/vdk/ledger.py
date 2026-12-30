@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime, timezone
 
 from .models import (
@@ -17,19 +18,14 @@ from .models import (
 
 def make_idempotency_key(request: ActionRequest) -> str:
     """Derive a deterministic idempotency key for an action request."""
-    raw = (
-        f"{request.tenant_id}:{request.workflow}:{request.action}:"
-        f"{request.record_id}:{request.revision}"
-    ).lower()
+    raw = json.dumps([request.tenant_id, request.workflow, request.action, request.record_id, request.revision], separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def check_version_precondition(request: ActionRequest) -> PolicyDecision:
     """Reject stale commits when external record state drifted between read and write."""
     if (
-        request.expected_version is not None
-        and request.current_version is not None
-        and request.expected_version != request.current_version
+        request.expected_version != request.current_version
     ):
         return PolicyDecision(
             allowed=False,

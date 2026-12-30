@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from typing import Callable
 
 from pydantic import BaseModel, ValidationError
@@ -38,7 +39,7 @@ def validate_schema(
 ) -> PolicyDecision:
     """Validate an untyped model output payload against a strict Pydantic schema."""
     try:
-        schema.model_validate(payload)
+        schema.model_validate(payload, strict=True)
     except ValidationError as exc:
         first = exc.errors()[0]
         loc = ".".join(str(p) for p in first.get("loc", ()))
@@ -66,6 +67,8 @@ def require_numeric_checksum(
     reason_code: str = "CHECKSUM_MISMATCH",
 ) -> PolicyDecision | None:
     """Check that line components sum to the stated total within tolerance."""
+    if not all(math.isfinite(x) for x in [*parts, expected_total, tolerance]) or tolerance < 0:
+        return PolicyDecision(allowed=False, status=VerificationStatus.HOLD_EXCEPTION, reason_code="INVALID_NUMERIC_INPUT", message="Nonfinite numeric input or invalid tolerance.")
     computed = round(sum(parts), 4)
     diff = abs(computed - round(expected_total, 4))
     if diff > tolerance:
