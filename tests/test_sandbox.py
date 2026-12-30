@@ -192,3 +192,42 @@ else: raise RuntimeError('network reachable')
         with self.assertRaises(PermissionError):
             self.wrapper.accept_and_execute(token,self.commit)
         self.assertEqual(self.state(),(("v3",7),0))
+
+    def test_single_process_tool_profile(self):
+        self.wrapper=SandboxWorkflow(SandboxRunner(lab=True,single_process=True),self.flow)
+        source=b"""
+import os, subprocess, threading
+def fork_call():
+    pid=os.fork()
+    if pid==0: os._exit(0)
+    os.waitpid(pid,0)
+def child_call():
+    subprocess.run(['/usr/bin/true'],check=True)
+def thread_call():
+    t=threading.Thread(target=lambda:None);t.start();t.join()
+for call in (fork_call,child_call,thread_call):
+    try: call()
+    except (OSError,RuntimeError): pass
+    else: raise RuntimeError('unexpected process creation')
+"""
+        result,token=self.verify(source+SUBMIT)
+        self.assertEqual(result.status,"staged",result.reason)
+        self.assertEqual(token.profile,"lab-single-process")
+        with self.assertRaises(PermissionError):
+            self.wrapper.accept_and_execute(dataclasses.replace(token,profile="lab-multiprocess"),self.commit)
+        self.assertTrue(self.wrapper.accept_and_execute(token,self.commit)[1].allowed)
+
+    def test_filter_unavailable_never_falls_back(self):
+        with patch("vdk.sandbox._process_filter",side_effect=OSError("filter unavailable")):
+            with patch("vdk.sandbox.subprocess.Popen") as popen:
+                with self.assertRaises(OSError):
+                    SandboxRunner(lab=True,single_process=True).run(SUBMIT,{})
+                popen.assert_not_called()
+
+    def test_filter_load_failure_rejects(self):
+        def invalid(file):
+            file.write(b'not-valid-bpf');file.flush();file.seek(0)
+        with patch("vdk.sandbox._process_filter",side_effect=invalid):
+            result=SandboxRunner(lab=True,single_process=True).run(SUBMIT,{})
+        self.assertEqual(result.status,"rejected")
+        self.assertIsNone(result.payload_json)

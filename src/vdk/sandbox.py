@@ -3,7 +3,10 @@
 Not a hostile multi-tenant security boundary. The agent receives no authority;
 the trusted host owns the entire existing verification/acceptance workflow.
 """
+from contextlib import ExitStack
 from dataclasses import dataclass
+import ctypes
+import errno
 import hashlib
 import json
 import math
@@ -26,6 +29,34 @@ _INPUT = 32768
 _SOURCE = 65536
 _TMP = 8 * 1024 * 1024
 _TOOLS = ("timeout", "prlimit", "unshare", "bwrap", "python3")
+
+
+def _process_filter(file):
+    """Generate a narrow process-creation deny filter using host libseccomp."""
+    lib = ctypes.CDLL("libseccomp.so.2")
+    lib.seccomp_init.argtypes = [ctypes.c_uint32]
+    lib.seccomp_init.restype = ctypes.c_void_p
+    lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+    lib.seccomp_syscall_resolve_name.restype = ctypes.c_int
+    lib.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
+    lib.seccomp_rule_add.restype = ctypes.c_int
+    lib.seccomp_export_bpf.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.seccomp_export_bpf.restype = ctypes.c_int
+    lib.seccomp_release.argtypes = [ctypes.c_void_p]
+    lib.seccomp_release.restype = None
+    ctx = lib.seccomp_init(0x7fff0000)  # SCMP_ACT_ALLOW
+    if not ctx:
+        raise RuntimeError("Failed to initialize process filter")
+    try:
+        for name in ("clone", "clone3", "fork", "vfork", "unshare", "setns"):
+            nr = lib.seccomp_syscall_resolve_name(name.encode())
+            if nr < 0 or lib.seccomp_rule_add(ctx, 0x00050000 | errno.EPERM, nr, 0) != 0:
+                raise RuntimeError("Cannot restrict process syscall: " + name)
+        if lib.seccomp_export_bpf(ctx, file.fileno()) != 0:
+            raise RuntimeError("Cannot export process filter")
+        file.seek(0)
+    finally:
+        lib.seccomp_release(ctx)
 
 
 def _pairs(pairs):
@@ -58,6 +89,7 @@ class SandboxResult:
     calls: int
     payload_json: bytes | None
     elapsed_seconds: float
+    profile: str = "lab-multiprocess"
 
 
 class SandboxRunner:
@@ -67,7 +99,7 @@ class SandboxRunner:
     on stdin. Stderr is discarded. All protocol faults invalidate the run.
     Runner configuration and worker source are provided by the trusted host.
     """
-    def __init__(self, *, lab: bool = False, wall_seconds: float = 3.0):
+    def __init__(self, *, lab: bool = False, wall_seconds: float = 3.0, single_process: bool = False):
         if lab is not True:
             raise PermissionError("VDK Sandbox requires explicit lab opt-in; production unsupported")
         if not sys.platform.startswith("linux"):
@@ -77,7 +109,10 @@ class SandboxRunner:
         for name in _TOOLS:
             if not os.access("/usr/bin/" + name, os.X_OK):
                 raise RuntimeError("Required runtime tool unavailable: " + name)
+        if type(single_process) is not bool:
+            raise ValueError("single_process must be boolean")
         self.wall_seconds = wall_seconds
+        self.single_process = single_process
 
     def run(self, worker_source: bytes, inputs: dict) -> SandboxResult:
         if not isinstance(worker_source, bytes) or not 0 < len(worker_source) <= _SOURCE:
@@ -97,7 +132,13 @@ class SandboxRunner:
         begin = time.monotonic()
         deadline = begin + self.wall_seconds
         proc = None
-        with tempfile.TemporaryDirectory(prefix="vdk-sandbox-") as tmp:
+        with ExitStack() as stack:
+            tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="vdk-sandbox-"))
+            filter_fd = None
+            if self.single_process:
+                filter_file = stack.enter_context(tempfile.TemporaryFile())
+                _process_filter(filter_file)  # Failure is fatal, before worker launch.
+                filter_fd = filter_file.fileno()
             worker = Path(tmp) / "worker.py"
             worker.write_bytes(worker_source)
             worker.chmod(0o444)
@@ -107,6 +148,8 @@ class SandboxRunner:
                     "/usr/bin/unshare", "-Urn", "/usr/bin/bwrap",
                     "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
                     "--new-session", "--die-with-parent", "--cap-drop", "ALL", "--disable-userns"]
+            if filter_fd is not None:
+                args += ["--seccomp", str(filter_fd)]
             for mount in ("/usr", "/bin", "/lib", "/lib64"):
                 if os.path.exists(mount):
                     args += ["--ro-bind", mount, mount]
@@ -119,7 +162,8 @@ class SandboxRunner:
             try:
                 proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, start_new_session=True,
-                                        env={"PATH": "/usr/bin:/bin"}, close_fds=True)
+                                        env={"PATH": "/usr/bin:/bin"}, close_fds=True,
+                                        pass_fds=() if filter_fd is None else (filter_fd,))
                 os.set_blocking(proc.stdout.fileno(), False)
                 os.set_blocking(proc.stdin.fileno(), False)
                 buffer = b""
@@ -190,7 +234,8 @@ class SandboxRunner:
         ok = reason == "clean exit"
         return SandboxResult(session_id, "staged" if ok else "rejected", reason,
                              source_hash, transcript.hexdigest(), calls,
-                             staged if ok else None, time.monotonic() - begin)
+                             staged if ok else None, time.monotonic() - begin,
+                             "lab-single-process" if self.single_process else "lab-multiprocess")
 
 
 @dataclass(frozen=True)
@@ -201,6 +246,7 @@ class VerifiedSession:
     transcript_sha256: str
     receipt_body_json: bytes
     receipt_signature: str
+    profile: str = "lab-multiprocess"
 
 
 class SandboxWorkflow:
@@ -227,7 +273,7 @@ class SandboxWorkflow:
         if not receipt.body.get("allowed"):
             return result, None
         token = VerifiedSession(result.session_id, result.source_sha256, result.transcript_sha256,
-                                canonical(receipt.body), receipt.signature)
+                                canonical(receipt.body), receipt.signature, result.profile)
         with self._lock:
             if len(self._pending) >= 32:
                 raise RuntimeError("Pending session limit; discard or accept an existing session")

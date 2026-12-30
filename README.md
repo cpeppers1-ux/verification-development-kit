@@ -180,3 +180,15 @@ Run qualification locally:
 ```sh
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
+
+### Optional single-process laboratory profile
+
+For pure Python tool-only workloads, opt in with
+`SandboxRunner(lab=True, single_process=True)`. This uses the preinstalled
+host libseccomp and bubblewrap to deny process/thread creation and namespace
+changes (clone, clone3, fork, vfork, unshare, setns) before executing the worker.
+It is intentionally incompatible with subprocess-based build/test runners.
+Missing filter support refuses execution, without falling back. The normal
+multiprocess lab profile is unchanged. The profile is recorded in the local
+session result and handle. This is a targeted process-creation denylist,
+not an exhaustive syscall policy or a production isolation boundary.
