@@ -121,3 +121,62 @@ Keep the gate, signing key, ledger, authoritative policies, human acceptance
 and commit callback in a trusted host separate from the untrusted agent.
 Do not treat a Python module as a security sandbox. The legacy low-level API
 is useful for replay but is not a safe untrusted-agent interface.
+
+## Optional VDK Sandbox (Linux lab)
+
+VDK Sandbox is an opt-in execution adapter, not another verification engine.
+Use VDK without it on other runtimes. The current sandbox profile is for local
+synthetic tests only; it refuses default/production use. It requires Linux
+with working user/network namespaces and `/usr/bin/{bwrap,unshare,prlimit,timeout,python3}`.
+No new Python package or hosted service is needed.
+
+```python
+from vdk.sandbox import SandboxRunner, SandboxWorkflow
+
+runner = SandboxRunner(lab=True, wall_seconds=3)
+# trusted_workflow is your existing configured TrustedWorkflow.
+sandbox = SandboxWorkflow(runner, trusted_workflow)
+worker = b"""
+import json
+print(json.dumps({"tool": "read_input", "name": "base"}), flush=True)
+base = json.loads(input())["value"]
+print(json.dumps({"tool": "submit_candidate", "payload": {"value": base + 1}}), flush=True)
+input()
+"""
+result, session = sandbox.run_and_verify(
+    worker, {"base": 7}, revision="1", expected_version="v1"
+)
+# Outside the sandbox: display the exact receipt to an independent reviewer.
+# Only after the existing host acceptance integration authenticates approval:
+# sandbox.accept_and_execute(session, your_atomic_cas_commit)
+```
+
+The worker uses newline-delimited JSON on stdout and stdin. Only two operations
+exist: `{"tool":"read_input","name":"base"}` and
+`{"tool":"submit_candidate","payload":{"value":8}}`. The submission response
+means staged, not verified. Unknown capabilities, invalid framing, duplicate
+submissions, timeout or nonzero exit invalidate the whole run. Scope, revision,
+and version are host-owned. No database or verifier call is made while the
+worker runs; after a clean exit the original VDK verifies, then the original
+independent acceptance and durable intent ledger govern execution.
+
+One-use pending handles are local and ephemeral (at most 32 per wrapper).
+A failed acceptance consumes the handle; reverify to retry. The trusted host
+must implement the existing authenticated reviewer callback and atomic CAS /
+idempotency sink. The session metadata are retained in memory, not a separately
+signed durable provenance receipt. Host resolver, verifier and acceptance
+latency are outside the worker wall budget.
+
+**Security boundary:** the lab profile restricts namespaces, mounts, network,
+capabilities, per-process resource limits, temporary storage, protocol volume
+and elapsed worker time. It shares the host kernel and reads system runtime
+directories; it has no independently established aggregate process/memory
+quota, syscall allowlist or hardened VM boundary. Do not run hostile or
+customer code, use credentials in inputs, or expose the runner publicly.
+Production remains unsupported. See [qualification criteria](SANDBOX-CRITERIA.md).
+
+Run qualification locally:
+
+```sh
+PYTHONPATH=src python -m unittest discover -s tests -v
+```
